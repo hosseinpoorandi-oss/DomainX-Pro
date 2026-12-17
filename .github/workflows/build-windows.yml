@@ -1,0 +1,90 @@
+name: Build DomainX Pro (Windows)
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Test and build DomainX-Pro.exe
+    runs-on: windows-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r requirements-dev.txt
+
+      - name: Run automated tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m pytest -q
+
+      - name: Build DomainX-Pro.exe with PyInstaller
+        run: >
+          pyinstaller --noconfirm --clean --windowed --onefile
+          --name DomainX-Pro
+          --icon assets/icons/app.ico
+          --add-data "assets;assets"
+          --collect-submodules dns
+          --collect-data certifi
+          --collect-submodules pyqtgraph
+          main.py
+
+      - name: Verify the EXE exists
+        shell: pwsh
+        run: |
+          if (-not (Test-Path dist/DomainX-Pro.exe)) { throw "dist/DomainX-Pro.exe was not created" }
+          Get-Item dist/DomainX-Pro.exe | Select-Object Name, Length
+
+      - name: Start-up self-test of the packaged EXE
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath "dist/DomainX-Pro.exe" -ArgumentList "--selftest" -Wait -PassThru
+          Write-Host "Exit code: $($p.ExitCode)"
+          Get-Content "$env:TEMP/domainx_selftest.txt"
+          if ($p.ExitCode -ne 0) { throw "Self-test failed" }
+
+      - name: Upload EXE artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DomainX-Pro-exe
+          path: dist/DomainX-Pro.exe
+          if-no-files-found: error
+
+  installer:
+    name: Optional installer (Inno Setup)
+    needs: build
+    runs-on: windows-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: DomainX-Pro-exe
+          path: dist
+      - name: Install Inno Setup
+        run: choco install innosetup -y --no-progress
+      - name: Build installer
+        run: '& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer\DomainX-Pro.iss'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DomainX-Pro-installer
+          path: installer/Output/DomainX-Pro-Setup.exe
+          if-no-files-found: error
